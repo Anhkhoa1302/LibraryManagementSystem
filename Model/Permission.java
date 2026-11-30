@@ -1,0 +1,18 @@
+package Model;
+
+public class Permission {
+    private String permissionId;// mô tả quyền cụ thể
+    private String permissionCode;
+    private String permissionName;
+    private String description;// mô tả quyền cụ thể
+
+
+    public String getPermissionId() { return permissionId; }
+    public void setPermissionId(String permissionId) { this.permissionId = permissionId; }
+    public String getPermissionCode() { return permissionCode; }
+    public void setPermissionCode(String permissionCode) { this.permissionCode = permissionCode; }
+    public String getPermissionName() { return permissionName; }
+    public void setPermissionName(String permissionName) { this.permissionName = permissionName; }
+    public String getDescription() { return description; }
+    public void setDescription(String description) { this.description = description; }
+}
