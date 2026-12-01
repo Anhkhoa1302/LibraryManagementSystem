@@ -1,15 +1,8 @@
 package Repositories;
 
-import Exceptions.BookCopyUnavailableException;
-import Exceptions.BorrowLimitExceededException;
-import Exceptions.BorrowRecordNotFoundException;
-import Exceptions.ReaderBlockedException;
-import Exceptions.ReaderNotFoundException;
-import Exceptions.BookCopyNotFoundException;
+import Model.BookCopy;
 import Model.BorrowRecord;
 import Model.Reader;
-import Model.BookCopy;
-import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.Date;
 import java.sql.PreparedStatement;
@@ -18,28 +11,24 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.temporal.ChronoUnit;
 import java.util.Optional;
-import java.util.UUID;
 
 public class BorrowingRepository {
-    public static final int MAX_ACTIVE_LOANS = 5;
-    public static final int LOAN_PERIOD_DAYS = 14;
-    public static final BigDecimal FINE_PER_OVERDUE_DAY = new BigDecimal("5000");
-
     public Optional<Reader> findReader(Connection connection, String readerId) throws SQLException {
         String sql = "SELECT [readerId], [userId], [registeredAt], [borrowingBlocked] "
                 + "FROM [Readers] WHERE [readerId] = ?";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, readerId);
-            try (ResultSet rs = statement.executeQuery()) {
-                if (!rs.next()) return Optional.empty();
+            try (ResultSet resultSet = statement.executeQuery()) {
+                if (!resultSet.next()) {
+                    return Optional.empty();
+                }
                 Reader reader = new Reader();
-                reader.setReaderId(rs.getString("readerId"));
-                reader.setUserId(rs.getString("userId"));
-                Date registeredAt = rs.getDate("registeredAt");
+                reader.setReaderId(resultSet.getString("readerId"));
+                reader.setUserId(resultSet.getString("userId"));
+                Date registeredAt = resultSet.getDate("registeredAt");
                 reader.setRegisteredAt(registeredAt == null ? null : registeredAt.toLocalDate());
-                reader.setBorrowingBlocked(rs.getBoolean("borrowingBlocked"));
+                reader.setBorrowingBlocked(resultSet.getBoolean("borrowingBlocked"));
                 return Optional.of(reader);
             }
         }
@@ -50,219 +39,149 @@ public class BorrowingRepository {
                 + "FROM [BookCopies] WHERE [copyId] = ?";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, copyId);
-            try (ResultSet rs = statement.executeQuery()) {
-                if (!rs.next()) return Optional.empty();
-                return Optional.of(mapCopy(rs));
+            try (ResultSet resultSet = statement.executeQuery()) {
+                if (!resultSet.next()) {
+                    return Optional.empty();
+                }
+                BookCopy copy = new BookCopy();
+                copy.setCopyId(resultSet.getString("copyId"));
+                copy.setBookId(resultSet.getString("bookId"));
+                copy.setBarcode(resultSet.getString("barcode"));
+                copy.setShelfLocation(resultSet.getString("shelfLocation"));
+                copy.setLocation(resultSet.getString("location"));
+                copy.setStatus(resultSet.getString("status"));
+                copy.setCondition(resultSet.getString("condition"));
+                return Optional.of(copy);
             }
         }
     }
 
-    public int countActiveLoans(Connection connection, String readerId) throws SQLException {
+    public int countLoansByStatus(Connection connection, String readerId, String status) throws SQLException {
         String sql = "SELECT COUNT(*) FROM [BorrowRecords] "
-                + "WHERE [readerId] = ? AND [status] = 'BORROWING'";
+                + "WHERE [readerId] = ? AND [status] = ?";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, readerId);
-            try (ResultSet rs = statement.executeQuery()) {
-                rs.next();
-                return rs.getInt(1);
+            statement.setString(2, status);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                resultSet.next();
+                return resultSet.getInt(1);
             }
         }
     }
 
-    public BorrowRecord borrow(String readerId, String copyId) throws SQLException {
-        ServiceValidatorNoDependency.requireText(readerId, "readerId");
-        ServiceValidatorNoDependency.requireText(copyId, "copyId");
-
-        try (Connection connection = DatabaseConnection.getConnection()) {
-            connection.setAutoCommit(false);
-            try {
-                Reader reader = findReader(connection, readerId)
-                        .orElseThrow(() -> new ReaderNotFoundException(readerId));
-                if (reader.isBorrowingBlocked()) {
-                    throw new ReaderBlockedException(readerId);
-                }
-
-                BookCopy copy = findCopy(connection, copyId)
-                        .orElseThrow(() -> new BookCopyNotFoundException(copyId));
-                if (!"AVAILABLE".equalsIgnoreCase(copy.getStatus())) {
-                    throw new BookCopyUnavailableException(copyId);
-                }
-
-                int activeLoans = countActiveLoans(connection, readerId);
-                if (activeLoans >= MAX_ACTIVE_LOANS) {
-                    throw new BorrowLimitExceededException(MAX_ACTIVE_LOANS);
-                }
-
-                String requestId = UUID.randomUUID().toString();
-                String loanId = UUID.randomUUID().toString();
-                LocalDateTime now = LocalDateTime.now();
-                LocalDate borrowedAt = LocalDate.now();
-                LocalDate dueAt = borrowedAt.plusDays(LOAN_PERIOD_DAYS);
-
-                try (PreparedStatement request = connection.prepareStatement(
-                        "INSERT INTO [BorrowRequests] "
-                        + "([requestId], [readerId], [copyId], [requestedAt], [status], "
-                        + "[reviewedByUserId], [approvedDate], [decisionNote]) "
-                        + "VALUES (?, ?, ?, ?, 'APPROVED', NULL, ?, 'Approved automatically')")) {
-                    request.setString(1, requestId);
-                    request.setString(2, readerId);
-                    request.setString(3, copyId);
-                    request.setTimestamp(4, Timestamp.valueOf(now));
-                    request.setTimestamp(5, Timestamp.valueOf(now));
-                    request.executeUpdate();
-                }
-
-                try (PreparedStatement record = connection.prepareStatement(
-                        "INSERT INTO [BorrowRecords] "
-                        + "([loanId], [requestId], [readerId], [copyId], [borrowedAt], [dueAt], "
-                        + "[returnedAt], [returnCondition], [status]) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, 'BORROWING')")) {
-                    record.setString(1, loanId);
-                    record.setString(2, requestId);
-                    record.setString(3, readerId);
-                    record.setString(4, copyId);
-                    record.setDate(5, Date.valueOf(borrowedAt));
-                    record.setDate(6, Date.valueOf(dueAt));
-                    record.executeUpdate();
-                }
-
-                try (PreparedStatement updateCopy = connection.prepareStatement(
-                        "UPDATE [BookCopies] SET [status] = 'BORROWED' WHERE [copyId] = ?")) {
-                    updateCopy.setString(1, copyId);
-                    updateCopy.executeUpdate();
-                }
-
-                connection.commit();
-                BorrowRecord result = new BorrowRecord();
-                result.setLoanId(loanId);
-                result.setRequestId(requestId);
-                result.setReaderId(readerId);
-                result.setCopyId(copyId);
-                result.setBorrowedAt(borrowedAt);
-                result.setDueAt(dueAt);
-                result.setStatus("BORROWING");
-                return result;
-            } catch (SQLException | RuntimeException e) {
-                connection.rollback();
-                throw e;
-            } finally {
-                connection.setAutoCommit(true);
-            }
+    public void insertBorrowRequest(Connection connection, String requestId, String readerId,
+                                     String copyId, LocalDateTime requestedAt, String status,
+                                     LocalDateTime approvedAt, String decisionNote) throws SQLException {
+        String sql = "INSERT INTO [BorrowRequests] "
+                + "([requestId], [readerId], [copyId], [requestedAt], [status], "
+                + "[reviewedByUserId], [approvedDate], [decisionNote]) "
+                + "VALUES (?, ?, ?, ?, ?, NULL, ?, ?)";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, requestId);
+            statement.setString(2, readerId);
+            statement.setString(3, copyId);
+            statement.setTimestamp(4, Timestamp.valueOf(requestedAt));
+            statement.setString(5, status);
+            statement.setTimestamp(6, Timestamp.valueOf(approvedAt));
+            statement.setString(7, decisionNote);
+            statement.executeUpdate();
         }
     }
 
-    public BorrowRecord returnBook(String loanId, String returnCondition) throws SQLException {
-        ServiceValidatorNoDependency.requireText(loanId, "loanId");
+    public void insertBorrowRecord(Connection connection, BorrowRecord record) throws SQLException {
+        String sql = "INSERT INTO [BorrowRecords] "
+                + "([loanId], [requestId], [readerId], [copyId], [borrowedAt], [dueAt], "
+                + "[returnedAt], [returnCondition], [status]) "
+                + "VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?)";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, record.getLoanId());
+            statement.setString(2, record.getRequestId());
+            statement.setString(3, record.getReaderId());
+            statement.setString(4, record.getCopyId());
+            statement.setDate(5, Date.valueOf(record.getBorrowedAt()));
+            statement.setDate(6, Date.valueOf(record.getDueAt()));
+            statement.setString(7, record.getStatus());
+            statement.executeUpdate();
+        }
+    }
 
-        try (Connection connection = DatabaseConnection.getConnection()) {
-            connection.setAutoCommit(false);
-            try {
-                BorrowRecord record = findRecord(connection, loanId)
-                        .orElseThrow(() -> new BorrowRecordNotFoundException(loanId));
-                if ("RETURNED".equalsIgnoreCase(record.getStatus())) {
-                    throw new IllegalStateException("Phiếu mượn " + loanId + " đã được trả.");
-                }
+    public void updateCopyStatus(Connection connection, String copyId, String status) throws SQLException {
+        String sql = "UPDATE [BookCopies] SET [status] = ? WHERE [copyId] = ?";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, status);
+            statement.setString(2, copyId);
+            statement.executeUpdate();
+        }
+    }
 
-                LocalDate returnedAt = LocalDate.now();
-                record.setReturnedAt(returnedAt);
-                record.setReturnCondition(returnCondition);
-                record.setStatus("RETURNED");
-
-                try (PreparedStatement updateRecord = connection.prepareStatement(
-                        "UPDATE [BorrowRecords] SET [returnedAt] = ?, [returnCondition] = ?, "
-                        + "[status] = 'RETURNED' WHERE [loanId] = ?")) {
-                    updateRecord.setDate(1, Date.valueOf(returnedAt));
-                    updateRecord.setString(2, returnCondition);
-                    updateRecord.setString(3, loanId);
-                    updateRecord.executeUpdate();
-                }
-
-                try (PreparedStatement updateCopy = connection.prepareStatement(
-                        "UPDATE [BookCopies] SET [status] = 'AVAILABLE' WHERE [copyId] = ?")) {
-                    updateCopy.setString(1, record.getCopyId());
-                    updateCopy.executeUpdate();
-                }
-
-                if (record.getDueAt() != null && returnedAt.isAfter(record.getDueAt())) {
-                    long overdueDays = ChronoUnit.DAYS.between(record.getDueAt(), returnedAt);
-                    BigDecimal amount = FINE_PER_OVERDUE_DAY.multiply(BigDecimal.valueOf(overdueDays));
-                    insertFine(connection, record, amount);
-                }
-
-                connection.commit();
-                return record;
-            } catch (SQLException | RuntimeException e) {
-                connection.rollback();
-                throw e;
-            } finally {
-                connection.setAutoCommit(true);
-            }
+    public int markCopyBorrowedIfAvailable(Connection connection, String copyId, String borrowedStatus)
+            throws SQLException {
+        String sql = "UPDATE [BookCopies] SET [status] = ? "
+                + "WHERE [copyId] = ? AND [status] = 'AVAILABLE'";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, borrowedStatus);
+            statement.setString(2, copyId);
+            return statement.executeUpdate();
         }
     }
 
     public Optional<BorrowRecord> findRecord(Connection connection, String loanId) throws SQLException {
         String sql = "SELECT [loanId], [requestId], [readerId], [copyId], [borrowedAt], [dueAt], "
-                + "[returnedAt], [returnCondition], [status] FROM [BorrowRecords] WHERE [loanId] = ?";
+                + "[returnedAt], [returnCondition], [status] "
+                + "FROM [BorrowRecords] WHERE [loanId] = ?";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, loanId);
-            try (ResultSet rs = statement.executeQuery()) {
-                if (!rs.next()) return Optional.empty();
-                return Optional.of(mapRecord(rs));
+            try (ResultSet resultSet = statement.executeQuery()) {
+                if (!resultSet.next()) {
+                    return Optional.empty();
+                }
+                BorrowRecord record = new BorrowRecord();
+                record.setLoanId(resultSet.getString("loanId"));
+                record.setRequestId(resultSet.getString("requestId"));
+                record.setReaderId(resultSet.getString("readerId"));
+                record.setCopyId(resultSet.getString("copyId"));
+                Date borrowedAt = resultSet.getDate("borrowedAt");
+                Date dueAt = resultSet.getDate("dueAt");
+                Date returnedAt = resultSet.getDate("returnedAt");
+                record.setBorrowedAt(borrowedAt == null ? null : borrowedAt.toLocalDate());
+                record.setDueAt(dueAt == null ? null : dueAt.toLocalDate());
+                record.setReturnedAt(returnedAt == null ? null : returnedAt.toLocalDate());
+                record.setReturnCondition(resultSet.getString("returnCondition"));
+                record.setStatus(resultSet.getString("status"));
+                return Optional.of(record);
             }
         }
     }
 
-    private void insertFine(Connection connection, BorrowRecord record, BigDecimal amount) throws SQLException {
-        String sql = "INSERT INTO [Fines] "
-                + "([fineId], [loanId], [readerId], [amount], [reason], [issuedAt], "
-                + "[createdAt], [paidAt], [paymentStatus]) "
-                + "VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 'UNPAID')";
+    public void updateBorrowRecordAsReturned(Connection connection, BorrowRecord record) throws SQLException {
+        String sql = "UPDATE [BorrowRecords] SET [returnedAt] = ?, [returnCondition] = ?, "
+                + "[status] = ? WHERE [loanId] = ?";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setString(1, UUID.randomUUID().toString());
-            statement.setString(2, record.getLoanId());
-            statement.setString(3, record.getReaderId());
-            statement.setBigDecimal(4, amount);
-            statement.setString(5, "Trả sách quá hạn");
-            statement.setDate(6, Date.valueOf(LocalDate.now()));
-            statement.setTimestamp(7, Timestamp.valueOf(LocalDateTime.now()));
+            statement.setDate(1, Date.valueOf(record.getReturnedAt()));
+            statement.setString(2, record.getReturnCondition());
+            statement.setString(3, record.getStatus());
+            statement.setString(4, record.getLoanId());
             statement.executeUpdate();
         }
     }
 
-    private static BookCopy mapCopy(ResultSet rs) throws SQLException {
-        BookCopy copy = new BookCopy();
-        copy.setCopyId(rs.getString("copyId"));
-        copy.setBookId(rs.getString("bookId"));
-        copy.setBarcode(rs.getString("barcode"));
-        copy.setShelfLocation(rs.getString("shelfLocation"));
-        copy.setLocation(rs.getString("location"));
-        copy.setStatus(rs.getString("status"));
-        copy.setCondition(rs.getString("condition"));
-        return copy;
-    }
-
-    private static BorrowRecord mapRecord(ResultSet rs) throws SQLException {
-        BorrowRecord record = new BorrowRecord();
-        record.setLoanId(rs.getString("loanId"));
-        record.setRequestId(rs.getString("requestId"));
-        record.setReaderId(rs.getString("readerId"));
-        record.setCopyId(rs.getString("copyId"));
-        Date borrowedAt = rs.getDate("borrowedAt");
-        Date dueAt = rs.getDate("dueAt");
-        Date returnedAt = rs.getDate("returnedAt");
-        record.setBorrowedAt(borrowedAt == null ? null : borrowedAt.toLocalDate());
-        record.setDueAt(dueAt == null ? null : dueAt.toLocalDate());
-        record.setReturnedAt(returnedAt == null ? null : returnedAt.toLocalDate());
-        record.setReturnCondition(rs.getString("returnCondition"));
-        record.setStatus(rs.getString("status"));
-        return record;
-    }
-
-    private static final class ServiceValidatorNoDependency {
-        private static void requireText(String value, String field) {
-            if (value == null || value.trim().isEmpty()) {
-                throw new IllegalArgumentException(field + " must not be blank.");
-            }
+    public void insertFine(Connection connection, String fineId, BorrowRecord record,
+                           java.math.BigDecimal amount, String reason, LocalDate issuedAt,
+                           LocalDateTime createdAt, String paymentStatus) throws SQLException {
+        String sql = "INSERT INTO [Fines] "
+                + "([fineId], [loanId], [readerId], [amount], [reason], [issuedAt], "
+                + "[createdAt], [paidAt], [paymentStatus]) "
+                + "VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, fineId);
+            statement.setString(2, record.getLoanId());
+            statement.setString(3, record.getReaderId());
+            statement.setBigDecimal(4, amount);
+            statement.setString(5, reason);
+            statement.setDate(6, Date.valueOf(issuedAt));
+            statement.setTimestamp(7, Timestamp.valueOf(createdAt));
+            statement.setString(8, paymentStatus);
+            statement.executeUpdate();
         }
     }
 }

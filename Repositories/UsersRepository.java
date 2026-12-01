@@ -2,6 +2,7 @@ package Repositories;
 
 import Model.Role;
 import Model.User;
+import Infrastructure.DatabaseConnection;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;

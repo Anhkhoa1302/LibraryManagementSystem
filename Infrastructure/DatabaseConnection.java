@@ -1,4 +1,4 @@
-package Repositories;
+package Infrastructure;
 
 import java.sql.Connection;
 import java.sql.DriverManager;

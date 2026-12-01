@@ -1,6 +1,7 @@
 package Repositories;
 
 import Model.Book;
+import Infrastructure.DatabaseConnection;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -18,19 +19,15 @@ public class BooksRepository {
     }
 
     public Optional<Book> findById(String bookId) throws SQLException {
-        return first(query("SELECT " + COLUMNS + " FROM [Books] WHERE [bookId] = ?", bookId));
+        return queryOne("SELECT " + COLUMNS + " FROM [Books] WHERE [bookId] = ?", bookId);
     }
 
     public Optional<Book> findByIsbn(String isbn) throws SQLException {
-        return first(query("SELECT " + COLUMNS + " FROM [Books] WHERE [isbn] = ?", isbn));
+        return queryOne("SELECT " + COLUMNS + " FROM [Books] WHERE [isbn] = ?", isbn);
     }
 
-    public List<Book> searchByTitle(String title) throws SQLException {
-        if (title == null || title.trim().isEmpty()) {
-            throw new IllegalArgumentException("title must not be blank.");
-        }
-        return query("SELECT " + COLUMNS + " FROM [Books] WHERE [title] LIKE ?",
-                "%" + title.trim() + "%");
+    public List<Book> searchByTitle(String titlePattern) throws SQLException {
+        return query("SELECT " + COLUMNS + " FROM [Books] WHERE [title] LIKE ?", titlePattern);
     }
 
     public void insert(Book book) throws SQLException {
@@ -87,8 +84,14 @@ public class BooksRepository {
         return books;
     }
 
-    private static Optional<Book> first(List<Book> books) {
-        return books.isEmpty() ? Optional.empty() : Optional.of(books.get(0));
+    private static Optional<Book> queryOne(String sql, String parameter) throws SQLException {
+        try (Connection connection = DatabaseConnection.getConnection();
+                PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, parameter);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                return resultSet.next() ? Optional.of(mapRow(resultSet)) : Optional.empty();
+            }
+        }
     }
 
     private static Book mapRow(ResultSet rs) throws SQLException {

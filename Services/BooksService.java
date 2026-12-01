@@ -41,7 +41,7 @@ public class BooksService {
 
     public List<Book> searchByTitle(String title) throws SQLException {
         ServiceValidator.requireText(title, "title");
-        return repository.searchByTitle(title);
+        return repository.searchByTitle("%" + title.trim() + "%");
     }
 
     public void create(Book book) throws SQLException {
